@@ -1,52 +1,36 @@
 # couple-backend/app/frosty_agent.py
 import logging
-import os
 import re
-import time
 from datetime import date, datetime, timezone
 from typing import Any, Literal
+import httpx
 from bson import ObjectId
 from ddgs import DDGS
 from deepagents import create_deep_agent
 from langchain.agents.middleware import ModelRequest, SummarizationMiddleware, dynamic_prompt
 from langchain_core.tools import tool
-from langchain_groq import ChatGroq
 from langgraph.checkpoint.mongodb import MongoDBSaver
-from pydantic import SecretStr
 from pymongo import MongoClient
 from app.database import MONGODB_DB_NAME, MONGODB_URI
+from app.llm_gateway import ModelSlot, gateway
 from app.models import PartnerRole
 from app.vector_store import search_agreement_clauses
-import httpx
 
 logger = logging.getLogger(__name__)
-
-_raw_keys = os.getenv("GROQ_API_KEYS") or os.getenv("GROQ_API_KEY", "")
-GROQ_API_KEYS: list[str] = [k.strip() for k in _raw_keys.split(",") if k.strip()]
-
-_raw_models = os.getenv(
-    "FROSTY_MODELS",
-    "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b,llama-3.3-70b-versatile,llama-3.1-8b-instant",
-)
-FROSTY_MODELS: list[str] = [m.strip() for m in _raw_models.split(",") if m.strip()]
-
-COOLDOWN_SECONDS = 20
-_agents: dict[tuple[PartnerRole, str, int], Any] = {}
-_cooldown_until: dict[tuple[str, int], float] = {}
 
 _sync_mongo_client = MongoClient(MONGODB_URI)
 _sync_db = _sync_mongo_client[MONGODB_DB_NAME]
 _checkpointer = MongoDBSaver(_sync_mongo_client, db_name=MONGODB_DB_NAME)
+_agents: dict[tuple[PartnerRole, str, str, int], Any] = {}
 
 
 # ---------------- SHARED TOOLS ----------------
-# couple-backend/app/frosty_agent.py (replace get_weather)
 @tool
 def get_weather(city: str) -> str:
     """Get the current live temperature and weather conditions for any city."""
     headers = {"User-Agent": "FrostyCoupleApp/1.0"}
 
-    # 1. Try Open-Meteo first
+    # 1. Try Open-Meteo
     try:
         geo_res = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
@@ -99,7 +83,8 @@ def get_weather(city: str) -> str:
     except Exception as exc:
         logger.warning("wttr.in failed for %s: %s", city, exc)
         return f"Weather lookup failed for {city}."
-    
+
+
 @tool
 def web_search(query: str) -> str:
     """Search the web using DuckDuckGo for current facts, news, date ideas, places, or live info."""
@@ -477,7 +462,7 @@ def _make_draft_agreement_tool(user: PartnerRole):
     return draft_agreement_clause
 
 
-# ---------------- PROMPT, AGENT & FALLBACK ----------------
+# ---------------- PROMPT, AGENT & GATEWAY FALLBACK ----------------
 def _build_system_prompt(
     user: PartnerRole, personal_memories: list[str], shared_memories: list[str]
 ) -> str:
@@ -525,8 +510,7 @@ TOOLS:
 - Calendar Events: Use `get_calendar_events`, `create_calendar_event`, and `update_calendar_event`.
 - Agreements: Use `get_all_agreements`, `lookup_relationship_agreements`, and `draft_agreement_clause` (always pending—never finalize it yourself).
 - Bucket List: Use `get_bucket_list`, `add_bucket_list_item`, and `update_bucket_list_item` to check dreams/goals, add new bucket list items, or celebrate and mark items completed.
-- Web Search: Use `web_search` for live info, date spots, gifts, restaurants, or travel ideas.
-- Weather & Web Search: ALWAYS call `get_weather` for live temperature/weather questions, and `web_search` for live info, news, date spots, gifts, restaurants, or travel ideas. Never say you can't access live data without calling a tool first.
+- Weather & Web Search: ALWAYS call `get_weather` for live temperature/weather questions, and `web_search` for live info, news, date spots, gifts, restaurants, or travel ideas. Never say you can't access live data without trying a tool first.
 """.strip()
 
 
@@ -539,15 +523,10 @@ def _make_memory_prompt_middleware(user: PartnerRole):
     return personalized_prompt
 
 
-def _get_frosty_agent(user: PartnerRole, model_name: str, key_index: int):
-    cache_key = (user, model_name, key_index)
+def _get_frosty_agent(user: PartnerRole, slot: ModelSlot):
+    cache_key = (user, slot.provider, slot.model, slot.key_index)
     if cache_key not in _agents:
-        llm = ChatGroq(
-            model=model_name,
-            api_key=SecretStr(GROQ_API_KEYS[key_index]),
-            max_retries=0,  # fail immediately into our fallback loop
-            timeout=15,     # never hang longer than 15s on one slot
-        )
+        llm = gateway.get_llm(slot)
         summarizer = SummarizationMiddleware(
             model=llm,
             trigger=("tokens", 4000),
@@ -556,6 +535,7 @@ def _get_frosty_agent(user: PartnerRole, model_name: str, key_index: int):
         _agents[cache_key] = create_deep_agent(
             model=llm,
             tools=[
+                get_weather,
                 web_search,
                 lookup_relationship_agreements,
                 get_all_agreements,
@@ -565,7 +545,6 @@ def _get_frosty_agent(user: PartnerRole, model_name: str, key_index: int):
                 _make_draft_agreement_tool(user),
                 *_make_memory_tools(user),
                 *_make_bucket_list_tools(user),
-                get_weather,
             ],
             middleware=[_make_memory_prompt_middleware(user), summarizer],
             checkpointer=_checkpointer,
@@ -576,24 +555,11 @@ def _get_frosty_agent(user: PartnerRole, model_name: str, key_index: int):
 def invoke_frosty_with_fallback(
     user: PartnerRole, message: str, thread_id: str
 ) -> tuple[str, str]:
-    """Try each (model, key) slot in priority order, skipping slots on cooldown.
-    Returns (reply_text, model_used)."""
-    if not GROQ_API_KEYS:
-        raise RuntimeError("No GROQ_API_KEYS configured in .env")
-
-    now = time.monotonic()
-    slots = [
-        (model_name, key_idx)
-        for key_idx in range(len(GROQ_API_KEYS))
-        for model_name in FROSTY_MODELS
-    ]
-    healthy = [s for s in slots if _cooldown_until.get(s, 0) <= now]
-    ordered_slots = healthy if healthy else slots
-
+    """Route through the multi-provider LLM Gateway (fastest provider first)."""
     last_error: Exception | None = None
-    for model_name, key_idx in ordered_slots:
+    for slot in gateway.get_ordered_slots():
         try:
-            agent = _get_frosty_agent(user, model_name, key_idx)
+            agent = _get_frosty_agent(user, slot)
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": message}]},
                 config={"configurable": {"thread_id": thread_id}},
@@ -605,15 +571,9 @@ def invoke_frosty_with_fallback(
                 ).strip()
             else:
                 reply_text = str(content)
-            return reply_text, model_name
+            return reply_text, slot.label
         except Exception as exc:
             last_error = exc
-            _cooldown_until[(model_name, key_idx)] = time.monotonic() + COOLDOWN_SECONDS
-            logger.warning(
-                "Frosty fallback: %s (key #%d) failed (%s). Trying next slot...",
-                model_name,
-                key_idx + 1,
-                exc,
-            )
+            gateway.mark_failed(slot, exc)
 
-    raise RuntimeError(f"All Frosty fallback models/keys failed. Last error: {last_error}")
+    raise RuntimeError(f"All LLM Gateway slots failed. Last error: {last_error}")

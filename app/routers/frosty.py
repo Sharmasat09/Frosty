@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.database import get_db
 from app.frosty_agent import invoke_frosty_with_fallback
+from app.llm_gateway import gateway
 from app.models import PartnerRole
 
 router = APIRouter(prefix="/api/frosty", tags=["Frosty"])
@@ -40,6 +41,11 @@ async def chat_with_frosty(payload: FrostyChatRequest):
         thread_id=thread_id,
         model_used=model_used,
     )
+
+
+@router.get("/gateway")
+async def gateway_status():
+    return {"slots": gateway.status()}
 
 
 @router.get("/memories/{user}")
