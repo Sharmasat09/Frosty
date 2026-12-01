@@ -40,38 +40,65 @@ _checkpointer = MongoDBSaver(_sync_mongo_client, db_name=MONGODB_DB_NAME)
 
 
 # ---------------- SHARED TOOLS ----------------
+# couple-backend/app/frosty_agent.py (replace get_weather)
 @tool
 def get_weather(city: str) -> str:
     """Get the current live temperature and weather conditions for any city."""
+    headers = {"User-Agent": "FrostyCoupleApp/1.0"}
+
+    # 1. Try Open-Meteo first
     try:
-        geo = httpx.get(
+        geo_res = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
             params={"name": city, "count": 1},
+            headers=headers,
             timeout=8,
-        ).json()
-        results = geo.get("results") or []
-        if not results:
-            return f"Could not find location '{city}'."
-        loc = results[0]
-        weather = httpx.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": loc["latitude"],
-                "longitude": loc["longitude"],
-                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m",
-            },
+        )
+        geo_res.raise_for_status()
+        results = geo_res.json().get("results") or []
+        if results:
+            loc = results[0]
+            w_res = httpx.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": loc["latitude"],
+                    "longitude": loc["longitude"],
+                    "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m",
+                },
+                headers=headers,
+                timeout=8,
+            )
+            w_res.raise_for_status()
+            cur = w_res.json().get("current") or {}
+            if cur.get("temperature_2m") is not None:
+                return (
+                    f"Current weather in {loc['name']}, {loc.get('country', '')}: "
+                    f"{cur['temperature_2m']}°C (feels like {cur.get('apparent_temperature')}°C), "
+                    f"humidity {cur.get('relative_humidity_2m')}%, "
+                    f"wind {cur.get('wind_speed_10m')} km/h."
+                )
+    except Exception as exc:
+        logger.warning("Open-Meteo failed for %s: %s", city, exc)
+
+    # 2. Fallback to wttr.in
+    try:
+        wttr_res = httpx.get(
+            f"https://wttr.in/{city}",
+            params={"format": "j1"},
+            headers=headers,
             timeout=8,
-        ).json()
-        cur = weather.get("current", {})
+        )
+        wttr_res.raise_for_status()
+        cur = wttr_res.json()["current_condition"][0]
+        desc = cur["weatherDesc"][0]["value"]
         return (
-            f"Current weather in {loc['name']}, {loc.get('country', '')}: "
-            f"{cur.get('temperature_2m')}°C (feels like {cur.get('apparent_temperature')}°C), "
-            f"humidity {cur.get('relative_humidity_2m')}%, wind {cur.get('wind_speed_10m')} km/h."
+            f"Current weather in {city}: {cur['temp_C']}°C "
+            f"(feels like {cur['FeelsLikeC']}°C), {desc}, "
+            f"humidity {cur['humidity']}%, wind {cur['windspeedKmph']} km/h."
         )
     except Exception as exc:
-        logger.warning("Weather lookup failed: %s", exc)
-        return f"Weather lookup failed: {exc}"
-    
+        logger.warning("wttr.in failed for %s: %s", city, exc)
+        return f"Weather lookup failed for {city}."
     
 @tool
 def web_search(query: str) -> str:
