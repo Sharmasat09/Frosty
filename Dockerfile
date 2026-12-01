@@ -16,4 +16,4 @@ COPY app ./app
 EXPOSE 8000
 
 # Run FastAPI in production mode (supports cloud $PORT env var)
-CMD ["sh", "-c", "uv run fastapi run app/main.py --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", ".venv/bin/fastapi run app/main.py --host 0.0.0.0 --port ${PORT:-8000}"]
