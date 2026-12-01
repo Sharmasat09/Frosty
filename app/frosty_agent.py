@@ -17,6 +17,7 @@ from pymongo import MongoClient
 from app.database import MONGODB_DB_NAME, MONGODB_URI
 from app.models import PartnerRole
 from app.vector_store import search_agreement_clauses
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -40,16 +41,53 @@ _checkpointer = MongoDBSaver(_sync_mongo_client, db_name=MONGODB_DB_NAME)
 
 # ---------------- SHARED TOOLS ----------------
 @tool
+def get_weather(city: str) -> str:
+    """Get the current live temperature and weather conditions for any city."""
+    try:
+        geo = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": city, "count": 1},
+            timeout=8,
+        ).json()
+        results = geo.get("results") or []
+        if not results:
+            return f"Could not find location '{city}'."
+        loc = results[0]
+        weather = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": loc["latitude"],
+                "longitude": loc["longitude"],
+                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m",
+            },
+            timeout=8,
+        ).json()
+        cur = weather.get("current", {})
+        return (
+            f"Current weather in {loc['name']}, {loc.get('country', '')}: "
+            f"{cur.get('temperature_2m')}°C (feels like {cur.get('apparent_temperature')}°C), "
+            f"humidity {cur.get('relative_humidity_2m')}%, wind {cur.get('wind_speed_10m')} km/h."
+        )
+    except Exception as exc:
+        logger.warning("Weather lookup failed: %s", exc)
+        return f"Weather lookup failed: {exc}"
+    
+    
+@tool
 def web_search(query: str) -> str:
-    """Search the web using DuckDuckGo for current facts, date ideas, places, or news."""
-    with DDGS() as ddgs:
-        results = list(ddgs.text(query, max_results=5))
-    if not results:
-        return "No web results found."
-    return "\n\n".join(
-        f"- {r.get('title', '')}: {r.get('body', '')} ({r.get('href', '')})"
-        for r in results
-    )
+    """Search the web using DuckDuckGo for current facts, news, date ideas, places, or live info."""
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.text(query, max_results=5))
+        if not results:
+            return "No web results found."
+        return "\n\n".join(
+            f"- {r.get('title', '')}: {r.get('body', '')} ({r.get('href', '')})"
+            for r in results
+        )
+    except Exception as exc:
+        logger.warning("DuckDuckGo search failed: %s", exc)
+        return f"Web search temporarily unavailable: {exc}"
 
 
 @tool
@@ -461,6 +499,7 @@ TOOLS:
 - Agreements: Use `get_all_agreements`, `lookup_relationship_agreements`, and `draft_agreement_clause` (always pending—never finalize it yourself).
 - Bucket List: Use `get_bucket_list`, `add_bucket_list_item`, and `update_bucket_list_item` to check dreams/goals, add new bucket list items, or celebrate and mark items completed.
 - Web Search: Use `web_search` for live info, date spots, gifts, restaurants, or travel ideas.
+- Weather & Web Search: ALWAYS call `get_weather` for live temperature/weather questions, and `web_search` for live info, news, date spots, gifts, restaurants, or travel ideas. Never say you can't access live data without calling a tool first.
 """.strip()
 
 
@@ -498,6 +537,7 @@ def _get_frosty_agent(user: PartnerRole, model_name: str, key_index: int):
                 _make_draft_agreement_tool(user),
                 *_make_memory_tools(user),
                 *_make_bucket_list_tools(user),
+                get_weather,
             ],
             middleware=[_make_memory_prompt_middleware(user), summarizer],
             checkpointer=_checkpointer,
