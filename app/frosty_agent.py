@@ -556,8 +556,8 @@ def invoke_frosty_with_fallback(
     now = time.monotonic()
     slots = [
         (model_name, key_idx)
-        for model_name in FROSTY_MODELS
         for key_idx in range(len(GROQ_API_KEYS))
+        for model_name in FROSTY_MODELS
     ]
     healthy = [s for s in slots if _cooldown_until.get(s, 0) <= now]
     ordered_slots = healthy if healthy else slots
