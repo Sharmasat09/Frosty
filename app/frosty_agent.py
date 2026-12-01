@@ -26,11 +26,11 @@ GROQ_API_KEYS: list[str] = [k.strip() for k in _raw_keys.split(",") if k.strip()
 
 _raw_models = os.getenv(
     "FROSTY_MODELS",
-    "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b,llama-3.3-70b-versatile,llama-3.1-8b-instant",
 )
 FROSTY_MODELS: list[str] = [m.strip() for m in _raw_models.split(",") if m.strip()]
 
-COOLDOWN_SECONDS = 60
+COOLDOWN_SECONDS = 20
 _agents: dict[tuple[PartnerRole, str, int], Any] = {}
 _cooldown_until: dict[tuple[str, int], float] = {}
 
@@ -518,7 +518,8 @@ def _get_frosty_agent(user: PartnerRole, model_name: str, key_index: int):
         llm = ChatGroq(
             model=model_name,
             api_key=SecretStr(GROQ_API_KEYS[key_index]),
-            max_retries=1,
+            max_retries=0,  # fail immediately into our fallback loop
+            timeout=15,     # never hang longer than 15s on one slot
         )
         summarizer = SummarizationMiddleware(
             model=llm,
