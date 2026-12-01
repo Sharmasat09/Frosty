@@ -1,0 +1,10 @@
+# couple-backend/.dockerignore
+.git
+.gitignore
+.venv
+.env
+.env.*
+__pycache__
+.pytest_cache
+tests
+README.md

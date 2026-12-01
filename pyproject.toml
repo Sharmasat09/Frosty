@@ -1,0 +1,40 @@
+[project]
+name = "project"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Satvik Sharma", email = "sharmasat091201@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "ddgs>=9.16.1",
+    "deepagents>=0.7.44",
+    "fastapi[standard]>=0.165.0",
+    "langchain>=1.5.2",
+    "langchain-groq>=1.2.1",
+    "langgraph-checkpoint-mongodb>=0.5.1",
+    "pinecone>=10.3.0",
+    "pymongo>=4.20.2",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+project = "project:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+
+[tool.uv]
+link-mode = "copy"
