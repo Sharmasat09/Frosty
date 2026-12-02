@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Query
+from pymongo import UpdateOne
 from app.database import get_db
 from app.models import (
     BucketCategory,
@@ -11,6 +12,7 @@ from app.models import (
     BucketItemOut,
     BucketItemUpdate,
     BucketPriority,
+    BucketReorderRequest,
     BucketStatus,
     PartnerRole,
 )
@@ -36,6 +38,7 @@ def _serialize_item(doc: dict) -> BucketItemOut:
         subtasks=doc.get("subtasks", []),
         added_by=doc["added_by"],
         visibility=doc.get("visibility", "shared"),
+        order_index=doc.get("order_index", 0),
         completed_at=doc.get("completed_at"),
         completion_note=doc.get("completion_note"),
         rating=doc.get("rating"),
@@ -54,6 +57,7 @@ def _visibility_filter(user: PartnerRole | None) -> dict[str, Any]:
     if user:
         return {"$or": [{"visibility": "shared"}, {"visibility": "personal", "added_by": user}]}
     return {"visibility": "shared"}
+
 
 async def _record_completed_milestone_memory(db, item: dict) -> None:
     scope = "couple" if item.get("visibility", "shared") == "shared" else item["added_by"]
@@ -75,7 +79,8 @@ async def _record_completed_milestone_memory(db, item: dict) -> None:
         },
         upsert=True,
     )
-    
+
+
 @router.get("", response_model=list[BucketItemOut])
 async def list_bucket_items(
     user: PartnerRole | None = Query(default=None, description="Logged-in user to include their personal items"),
@@ -95,7 +100,7 @@ async def list_bucket_items(
     if tag:
         query["tags"] = tag.strip().lower()
 
-    cursor = db.bucket_list.find(query).sort([("created_at", -1)])
+    cursor = db.bucket_list.find(query).sort([("order_index", 1), ("created_at", 1)])
     return [_serialize_item(doc) async for doc in cursor]
 
 
@@ -123,6 +128,22 @@ async def bucket_list_stats(user: PartnerRole | None = None):
     }
 
 
+@router.post("/reorder")
+async def reorder_bucket_items(payload: BucketReorderRequest):
+    db = get_db()
+    now = datetime.now(timezone.utc)
+    ops = [
+        UpdateOne(
+            {"_id": _parse_oid(item_id)},
+            {"$set": {"order_index": idx, "updated_at": now}},
+        )
+        for idx, item_id in enumerate(payload.ordered_ids)
+    ]
+    if ops:
+        await db.bucket_list.bulk_write(ops)
+    return {"reordered_count": len(ops)}
+
+
 @router.get("/{item_id}", response_model=BucketItemOut)
 async def get_bucket_item(item_id: str):
     oid = _parse_oid(item_id)
@@ -137,6 +158,7 @@ async def get_bucket_item(item_id: str):
 async def create_bucket_item(payload: BucketItemCreate):
     db = get_db()
     now = datetime.now(timezone.utc)
+    next_order = await db.bucket_list.count_documents({})
     doc = {
         "title": payload.title.strip(),
         "description": payload.description.strip(),
@@ -151,6 +173,7 @@ async def create_bucket_item(payload: BucketItemCreate):
         "subtasks": [s.model_dump() for s in payload.subtasks],
         "added_by": payload.added_by,
         "visibility": payload.visibility,
+        "order_index": next_order,
         "completed_at": now if payload.status == "completed" else None,
         "completion_note": None,
         "rating": None,
@@ -162,8 +185,6 @@ async def create_bucket_item(payload: BucketItemCreate):
     return _serialize_item(doc)
 
 
-
-# couple-backend/app/routers/bucket_list.py (replace update_bucket_item & complete_bucket_item)
 @router.patch("/{item_id}", response_model=BucketItemOut)
 async def update_bucket_item(item_id: str, payload: BucketItemUpdate):
     oid = _parse_oid(item_id)
@@ -207,9 +228,6 @@ async def update_bucket_item(item_id: str, payload: BucketItemUpdate):
 
     if updated.get("status") == "completed":
         await _record_completed_milestone_memory(db, updated)
-    
-
-    
     return _serialize_item(updated)
 
 

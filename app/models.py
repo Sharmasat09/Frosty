@@ -56,6 +56,13 @@ class BucketItemComplete(BaseModel):
     rating: int | None = Field(default=None, ge=1, le=5)
 
 
+
+
+# couple-backend/app/models.py (add BucketReorderRequest and update BucketItemOut)
+class BucketReorderRequest(BaseModel):
+    ordered_ids: list[str]
+
+
 class BucketItemOut(BaseModel):
     id: str
     title: str
@@ -71,12 +78,13 @@ class BucketItemOut(BaseModel):
     subtasks: list[BucketSubtask] = Field(default_factory=list)
     added_by: PartnerRole
     visibility: BucketVisibility
+    order_index: int = 0
     completed_at: datetime | None = None
     completion_note: str | None = None
     rating: int | None = None
     created_at: datetime
     updated_at: datetime
-    
+  
 class EventCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=120)
     description: str = ""
