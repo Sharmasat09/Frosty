@@ -303,6 +303,7 @@ def _make_bucket_list_tools(user: PartnerRole):
         res = _sync_db.bucket_list.insert_one(doc)
         return f"Added '{doc['title']}' to the {visibility} bucket list (id: {res.inserted_id})."
 
+   
     @tool
     def update_bucket_list_item(
         item_id: str,
@@ -317,6 +318,13 @@ def _make_bucket_list_tools(user: PartnerRole):
         """Update or mark a bucket list item completed. Call get_bucket_list first to get item_id."""
         if not ObjectId.is_valid(item_id):
             return "Invalid item_id. Call get_bucket_list first."
+
+        query = {"_id": ObjectId(item_id), **visibility_query}
+        existing = _sync_db.bucket_list.find_one(query)
+        if not existing:
+            return "Bucket list item not found or not accessible."
+        if existing.get("status") == "completed":
+            return "That milestone is already completed and locked as a memory—it cannot be edited."
 
         updates: dict[str, Any] = {}
         if status is not None:
@@ -345,23 +353,40 @@ def _make_bucket_list_tools(user: PartnerRole):
         if updates.get("status") == "completed":
             updates["completed_at"] = now
 
-        query = {"_id": ObjectId(item_id), **visibility_query}
         updated = _sync_db.bucket_list.find_one_and_update(
             query, {"$set": updates}, return_document=True
         )
         if not updated:
             return "Bucket list item not found or not accessible."
-        return f"Updated '{updated['title']}' (status: {updated['status']})."
+
         if updated.get("status") == "completed":
-                        scope = "couple" if updated.get("visibility", "shared") == "shared" else updated["added_by"]
-                        fact = f"Completed bucket list dream: {updated['title']}"
-                        if updated.get("completion_note"):
-                            fact += f' — "{updated["completion_note"]}"'
-                        _sync_db.user_memories.update_one(
-                            {"scope": scope, "fact_lower": fact.lower()},
-                            {"$set": {"scope": scope, "fact": fact, "fact_lower": fact.lower(), "category": "milestone", "updated_at": now}},
-                            upsert=True,
-                        )
+            scope = (
+                "couple"
+                if updated.get("visibility", "shared") == "shared"
+                else updated["added_by"]
+            )
+            loc = f" in {updated['location']}" if updated.get("location") else ""
+            stars = f" ({updated['rating']}/5 stars)" if updated.get("rating") else ""
+            note = f' — "{updated["completion_note"]}"' if updated.get("completion_note") else ""
+            fact = f"Completed bucket list dream: {updated['title']}{loc}{stars}{note}"
+
+            _sync_db.user_memories.update_one(
+                {"scope": scope, "fact_lower": fact.lower()},
+                {
+                    "$set": {
+                        "scope": scope,
+                        "fact": fact,
+                        "fact_lower": fact.lower(),
+                        "category": "milestone",
+                        "updated_at": now,
+                    }
+                },
+                upsert=True,
+            )
+
+        return f"Updated '{updated['title']}' (status: {updated['status']})."  
+        
+
     return [get_bucket_list, add_bucket_list_item, update_bucket_list_item]
 
 
