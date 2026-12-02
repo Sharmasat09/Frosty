@@ -352,7 +352,16 @@ def _make_bucket_list_tools(user: PartnerRole):
         if not updated:
             return "Bucket list item not found or not accessible."
         return f"Updated '{updated['title']}' (status: {updated['status']})."
-
+        if updated.get("status") == "completed":
+                        scope = "couple" if updated.get("visibility", "shared") == "shared" else updated["added_by"]
+                        fact = f"Completed bucket list dream: {updated['title']}"
+                        if updated.get("completion_note"):
+                            fact += f' — "{updated["completion_note"]}"'
+                        _sync_db.user_memories.update_one(
+                            {"scope": scope, "fact_lower": fact.lower()},
+                            {"$set": {"scope": scope, "fact": fact, "fact_lower": fact.lower(), "category": "milestone", "updated_at": now}},
+                            upsert=True,
+                        )
     return [get_bucket_list, add_bucket_list_item, update_bucket_list_item]
 
 

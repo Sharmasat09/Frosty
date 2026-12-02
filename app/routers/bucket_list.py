@@ -55,7 +55,27 @@ def _visibility_filter(user: PartnerRole | None) -> dict[str, Any]:
         return {"$or": [{"visibility": "shared"}, {"visibility": "personal", "added_by": user}]}
     return {"visibility": "shared"}
 
+async def _record_completed_milestone_memory(db, item: dict) -> None:
+    scope = "couple" if item.get("visibility", "shared") == "shared" else item["added_by"]
+    loc = f" in {item['location']}" if item.get("location") else ""
+    rating = f" ({item['rating']}/5 stars)" if item.get("rating") else ""
+    note = f' — "{item["completion_note"]}"' if item.get("completion_note") else ""
+    fact = f"Completed bucket list dream: {item['title']}{loc}{rating}{note}"
 
+    await db.user_memories.update_one(
+        {"scope": scope, "fact_lower": fact.lower()},
+        {
+            "$set": {
+                "scope": scope,
+                "fact": fact,
+                "fact_lower": fact.lower(),
+                "category": "milestone",
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+        upsert=True,
+    )
+    
 @router.get("", response_model=list[BucketItemOut])
 async def list_bucket_items(
     user: PartnerRole | None = Query(default=None, description="Logged-in user to include their personal items"),
@@ -142,9 +162,19 @@ async def create_bucket_item(payload: BucketItemCreate):
     return _serialize_item(doc)
 
 
+
+# couple-backend/app/routers/bucket_list.py (replace update_bucket_item & complete_bucket_item)
 @router.patch("/{item_id}", response_model=BucketItemOut)
 async def update_bucket_item(item_id: str, payload: BucketItemUpdate):
     oid = _parse_oid(item_id)
+    db = get_db()
+
+    existing = await db.bucket_list.find_one({"_id": oid})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Bucket list item not found")
+    if existing.get("status") == "completed":
+        raise HTTPException(status_code=400, detail="Completed milestones cannot be edited")
+
     updates = payload.model_dump(exclude_none=True)
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -169,18 +199,24 @@ async def update_bucket_item(item_id: str, payload: BucketItemUpdate):
     if updates.get("status") == "completed":
         updates["completed_at"] = now
 
-    db = get_db()
     updated = await db.bucket_list.find_one_and_update(
         {"_id": oid}, {"$set": updates}, return_document=True
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Bucket list item not found")
+
+    if updated.get("status") == "completed":
+        await _record_completed_milestone_memory(db, updated)
+    
+
+    
     return _serialize_item(updated)
 
 
 @router.post("/{item_id}/complete", response_model=BucketItemOut)
 async def complete_bucket_item(item_id: str, payload: BucketItemComplete):
     oid = _parse_oid(item_id)
+    db = get_db()
     now = datetime.now(timezone.utc)
     updates: dict[str, Any] = {
         "status": "completed",
@@ -192,12 +228,13 @@ async def complete_bucket_item(item_id: str, payload: BucketItemComplete):
     if payload.rating is not None:
         updates["rating"] = payload.rating
 
-    db = get_db()
     updated = await db.bucket_list.find_one_and_update(
         {"_id": oid}, {"$set": updates}, return_document=True
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Bucket list item not found")
+
+    await _record_completed_milestone_memory(db, updated)
     return _serialize_item(updated)
 
 
